@@ -112,6 +112,7 @@ class SettingsWindow(QDialog):
         self.shortcuts: dict[str, list[str]] = dict(settings.shortcuts)
         self.mouse_shortcuts: dict[str, str] = dict(settings.mouse_shortcuts)
         self.mask_colors: dict[str, str] = dict(settings.mask_colors)
+        self.warn_unsaved_mask = settings.warn_unsaved_mask
 
         self._build()
         self._center_on_parent()
@@ -191,6 +192,7 @@ class SettingsWindow(QDialog):
         self._segment_row(file, "Export Directory", EXPORT_DIR_OPTIONS, self.export_dir,
                            self._on_export_dir_changed)
         self._export_filename_rows(file)
+        self._warn_unsaved_row(file)
 
         tools = page_layouts["tools"]
         self._segment_row(tools, "Default Mode", MODE_OPTIONS, self.mode, self._on_mode_changed)
@@ -569,6 +571,26 @@ class SettingsWindow(QDialog):
     def _on_mask_colors_saved(self, colors: dict) -> None:
         self.mask_colors = colors
 
+    # ------------------------------------------------------- unsaved mask
+
+    def _warn_unsaved_row(self, layout: QVBoxLayout) -> None:
+        """Turns the unsaved-mask prompt on close back on after "Never show
+        this message again" (or off from here)."""
+        row = self._row_label(layout, "Warn About Unsaved Mask On Quit")
+        self.warn_unsaved_checkbox = QCheckBox()
+        self.warn_unsaved_checkbox.setChecked(self.warn_unsaved_mask)
+        self.warn_unsaved_checkbox.toggled.connect(self._on_warn_unsaved_changed)
+        row.addWidget(self.warn_unsaved_checkbox)
+        layout.addLayout(row)
+
+    def _on_warn_unsaved_changed(self, checked: bool) -> None:
+        self.warn_unsaved_mask = checked
+
+    def set_warn_unsaved_mask(self, value: bool) -> None:
+        """Keeps this open window in step when the prompt itself turned
+        the warning off - else its Save would quietly turn it back on."""
+        self.warn_unsaved_checkbox.setChecked(value)
+
     # ----------------------------------------------------------- shortcuts
 
     def _shortcuts_row(self, layout: QVBoxLayout) -> None:
@@ -668,6 +690,7 @@ class SettingsWindow(QDialog):
             shortcuts=self.shortcuts,
             mouse_shortcuts=self.mouse_shortcuts,
             mask_colors=self.mask_colors,
+            warn_unsaved_mask=self.warn_unsaved_mask,
         )
 
     def _save(self) -> None:

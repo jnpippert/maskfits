@@ -41,7 +41,7 @@ def test_at_most_five_tabs(dialog):
               "Default Bin Factor", "Default Smooth Sigma"}),
     ("style", {"Theme", "Accent Color", "Mask Colors", "Zero/NaN Pixel Color", "Center Cross Color"}),
     ("file", {"Export Directory", "Quick Export Filename", "Quick Export Filename (multi-ext)",
-              "Quick Export Filename (cube)"}),
+              "Quick Export Filename (cube)", "Warn About Unsaved Mask On Quit"}),
     ("tools", {"Default Mode", "Keyboard & Mouse Shortcuts"}),
 ])
 def test_each_setting_is_on_its_tab(dialog, tab, expected):

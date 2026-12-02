@@ -61,7 +61,7 @@ def test_previous_handler_is_restored_afterwards(app):
     assert signal.getsignal(signal.SIGINT) is before
 
 
-def test_during_shutdown_a_second_ctrl_c_kills_the_default_way(app, monkeypatch):
+def test_during_shutdown_a_second_ctrl_c_quits_at_once_with_one_line(app, monkeypatch, capfd):
     seen = {}
 
     def exit_and_record(code):
@@ -73,7 +73,21 @@ def test_during_shutdown_a_second_ctrl_c_kills_the_default_way(app, monkeypatch)
 
     _exec_with_sigint_handling(app)
 
-    assert seen["handler_during_shutdown"] is signal.SIG_DFL
+    second = seen["handler_during_shutdown"]
+    assert callable(second) and second.__name__ == "on_second_sigint"
+
+    class Exited(Exception):
+        pass
+
+    def fake_exit(code):
+        raise Exited(code)
+
+    monkeypatch.setattr(gui.os, "_exit", fake_exit)
+    capfd.readouterr()
+    with pytest.raises(Exited) as exc:
+        second(signal.SIGINT, None)
+    assert exc.value.args == (SIGINT_EXIT_CODE,)
+    assert capfd.readouterr().err.strip() == gui.SIGINT_UNSAVED_QUIT_MESSAGE
 
 
 def test_run_gui_uses_it(monkeypatch, tmp_path):

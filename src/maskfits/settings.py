@@ -86,6 +86,9 @@ class Settings:
     # only the ones the user set; any other colormap keeps its automatic
     # color (see colormaps.mask_tint_for).
     mask_colors: dict[str, str] = field(default_factory=dict)
+    # Ask Export Mask / Discard / Cancel when closing with mask changes that
+    # weren't exported. Off once "Never show this message again" is ticked.
+    warn_unsaved_mask: bool = True
 
 
 def is_hex_color(value: object) -> bool:
@@ -190,6 +193,7 @@ def load_settings(store: Optional[QSettings] = None) -> Settings:
         shortcuts=_load_shortcuts(s),
         mouse_shortcuts=_load_mouse_shortcuts(s),
         mask_colors=_load_mask_colors(s),
+        warn_unsaved_mask=s.value("warn_unsaved_mask", defaults.warn_unsaved_mask, type=bool),
     )
 
 
@@ -249,4 +253,5 @@ def save_settings(settings: Settings, store: Optional[QSettings] = None) -> None
     s.setValue("shortcuts_json", json.dumps(settings.shortcuts))
     s.setValue("mouse_shortcuts_json", json.dumps(settings.mouse_shortcuts))
     s.setValue("mask_colors_json", json.dumps(settings.mask_colors))
+    s.setValue("warn_unsaved_mask", settings.warn_unsaved_mask)
     s.sync()

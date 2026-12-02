@@ -31,6 +31,7 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QCheckBox,
     QApplication,
     QComboBox,
     QFileDialog,
@@ -89,7 +90,7 @@ from maskfits.masking import (
 )
 from maskfits.region_export_window import RegionExportWindow
 from maskfits.regions import write_region_file
-from maskfits.settings import Settings, format_mask_filename, load_settings
+from maskfits.settings import Settings, format_mask_filename, load_settings, save_settings
 from maskfits.spectrum_view import SpectrumView
 from maskfits.settings_window import SettingsWindow
 from maskfits.shortcuts import SHORTCUT_ACTIONS, actions_for_mouse, effective_keys
@@ -252,6 +253,11 @@ class Entry:
 
         self.mask_backup: Optional[np.ndarray] = None
         self.mask_dirty: bool = False
+        # The full-resolution mask as last written out (mask FITS or DS9
+        # regions), or None if it hasn't been since it was last cleared - see
+        # MaskFitsApp.has_unsaved_mask. (mask_dirty above is only a cache flag
+        # for binning.)
+        self.saved_mask: Optional[np.ndarray] = None
         self._binned_mask_cache: Optional[np.ndarray] = None
         self._binned_mask_cache_factor: Optional[int] = None
 
@@ -469,6 +475,36 @@ class MagnifierWidget(QWidget):
 MODE_FLAGS = {"s": "line", "e": "ellipse"}
 
 
+NEVER_SHOW_AGAIN_TEXT = "Never show this message again"
+
+
+def ask_unsaved_mask(parent: QWidget, filename: str, export_path: str) -> tuple[str, bool]:
+    """The unsaved-mask prompt on close: ("export" | "discard" | "cancel",
+    whether "Never show this message again" was ticked). Export is the
+    default (Enter); Escape cancels."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle("maskfits")
+    box.setText(f"The mask for {filename} has changes that haven't been exported.")
+    box.setInformativeText(f"Export Mask writes it to:\n{export_path}")
+    export_btn = box.addButton("Export Mask", QMessageBox.ButtonRole.AcceptRole)
+    discard_btn = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
+    cancel_btn = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(export_btn)
+    box.setEscapeButton(cancel_btn)
+    never_again = QCheckBox(NEVER_SHOW_AGAIN_TEXT)
+    box.setCheckBox(never_again)
+    box.exec()
+    clicked = box.clickedButton()
+    if clicked is export_btn:
+        choice = "export"
+    elif clicked is discard_btn:
+        choice = "discard"
+    else:
+        choice = "cancel"
+    return choice, never_again.isChecked()
+
+
 def about_text() -> str:
     """Help -> About."""
     return (
@@ -601,6 +637,7 @@ class MaskFitsApp(QMainWindow):
         self._auto_mask_preview: Optional[np.ndarray] = None
 
         self._hold_state: Optional[tuple[str, float, float]] = None  # (key, started, last)
+        self.close_canceled = False  # last close attempt stopped at the unsaved-mask prompt
         # Bound extra mouse button currently held: (button, repeating action ids).
         self._mouse_held: Optional[tuple[Qt.MouseButton, list[str]]] = None
         self._mouse_repeat_timer = QTimer(self)
@@ -651,6 +688,11 @@ class MaskFitsApp(QMainWindow):
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        self.close_canceled = False
+        if not self._confirm_discard_unsaved():
+            self.close_canceled = True
+            event.ignore()
+            return
         if self._auto_mask_window is not None:
             self._auto_mask_window.close()
         if self._region_window is not None:
@@ -1685,6 +1727,7 @@ class MaskFitsApp(QMainWindow):
         # switch specifically. Only an explicit stretch-preset change
         # (set_stretch) or leaving/entering IsoPy should ever move the cuts.
         saved_lowcut, saved_highcut = entry.lowcut, entry.highcut
+        saved_mask = entry.saved_mask
         self._release_mask()
         entry.ext = ext
         entry.image = None
@@ -1698,6 +1741,7 @@ class MaskFitsApp(QMainWindow):
         if (carry_mask is not None and new_image is not None
                 and new_image.data.shape == carry_shape and new_image.rotated == carry_rotated):
             new_image.mask = carry_mask
+            entry.saved_mask = saved_mask
         if new_image is not None:
             entry.lowcut, entry.highcut = saved_lowcut, saved_highcut
             status = self.status.text()
@@ -1749,10 +1793,12 @@ class MaskFitsApp(QMainWindow):
             return
         bin_factor, sigma = self._carry_processing()
         carry_mask = image.mask.copy()
+        saved_mask = entry.saved_mask
         self._release_mask()
         image.slice_index = index
         image.data = image.cube[index]
         image.mask = carry_mask
+        entry.saved_mask = saved_mask
         self._restore_processing(bin_factor, sigma)
         self._sync_slice_controls()
         self.spectrum_view.set_marker(index)
@@ -1860,6 +1906,7 @@ class MaskFitsApp(QMainWindow):
         entry._smoothed_binned_cache_factor = None
         entry.mask_backup = None
         entry.mask_dirty = False
+        entry.saved_mask = None
         entry._binned_mask_cache = None
         entry._binned_mask_cache_factor = None
         self._undo = None
@@ -2275,7 +2322,7 @@ class MaskFitsApp(QMainWindow):
             return os.getcwd()
         return os.path.dirname(entry.path)
 
-    def export_mask(self) -> None:
+    def export_mask(self) -> bool:
         """The "Export Mask" toolbar button and File menu action - always
         writes to a Settings.export_filename_format(_multi/_cube)
         filename, in Settings.export_dir's folder, with no dialog - which
@@ -2287,11 +2334,15 @@ class MaskFitsApp(QMainWindow):
         export_filename_format_cube ($SLICE also available, the current
         slice number). Save Mask As... (export_mask_as) is the
         interactive, pick-your-own-name/location alternative and isn't
-        affected by any of this."""
+        affected by any of this. True once written."""
         entry = self.entry
         if entry.image is None or entry.path is None:
             QMessageBox.warning(self, "maskfits", "No image loaded to export a mask for.")
-            return
+            return False
+        return self._write_mask(entry, self._quick_export_path(entry))
+
+    def _quick_export_path(self, entry: Entry) -> str:
+        """Where Export Mask writes `entry`'s mask - see export_mask."""
         stem = self._mask_stem(entry.path)
         kind = self._file_kind(entry)
         if kind == "cube":
@@ -2302,24 +2353,83 @@ class MaskFitsApp(QMainWindow):
             filename = format_mask_filename(self.settings.export_filename_format_multi, stem, ext=entry.ext)
         else:
             filename = format_mask_filename(self.settings.export_filename_format, stem)
-        out_path = os.path.join(self._export_dir(entry), filename)
-        self._build_mask_hdu(entry).writeto(out_path, overwrite=True)
-        self._set_status(f"exported mask to {out_path}", success=True)
+        return os.path.join(self._export_dir(entry), filename)
 
-    def export_mask_as(self) -> None:
+    def _write_mask(self, entry: Entry, out_path: str) -> bool:
+        """Writes the mask FITS; False (after telling the user) if it
+        couldn't be written, e.g. a read-only folder."""
+        try:
+            self._build_mask_hdu(entry).writeto(out_path, overwrite=True)
+        except OSError as exc:
+            QMessageBox.critical(self, "maskfits", f"Could not export the mask:\n{exc}")
+            return False
+        self._mark_mask_saved(entry)
+        self._set_status(f"exported mask to {out_path}", success=True)
+        return True
+
+    def _mark_mask_saved(self, entry: Entry) -> None:
+        entry.saved_mask = self._full_res_mask(entry).copy()
+
+    def has_unsaved_mask(self) -> bool:
+        """Whether the current mask differs from what was last exported
+        (or, if never exported, has anything masked at all). Compares the
+        masks themselves, so undoing back to the exported state - or
+        painting and erasing the same spot - doesn't count as a change.
+        Only the current image can have one: switching to another file (or
+        an extension of a different shape) starts that image's mask over."""
+        entry = self.entry
+        if entry.image is None or entry.path is None:
+            return False
+        mask = self._full_res_mask(entry)
+        if entry.saved_mask is None:
+            return bool(mask.any())
+        return not np.array_equal(mask, entry.saved_mask)
+
+    def _stop_warning_unsaved_mask(self) -> None:
+        """"Never show this message again": persisted right away (the app is
+        about to close), straight into the stored settings rather than
+        self.settings, which can carry this session's -z/-m overrides.
+        Settings > File turns it back on."""
+        self.settings.warn_unsaved_mask = False
+        stored = load_settings()
+        stored.warn_unsaved_mask = False
+        save_settings(stored)
+        if self._settings_window is not None:
+            self._settings_window.set_warn_unsaved_mask(False)
+
+    def _confirm_discard_unsaved(self) -> bool:
+        """Before closing: True to go ahead. With unsaved mask changes it
+        asks first - Export Mask (quick export, then close), Discard, or
+        Cancel (stay open)."""
+        if not self.settings.warn_unsaved_mask or not self.has_unsaved_mask():
+            return True
+        entry = self.entry
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        choice, never_again = ask_unsaved_mask(self, os.path.basename(entry.path),
+                                               os.path.abspath(self._quick_export_path(entry)))
+        # Only a real answer counts: Cancel means "not now", not a decision.
+        if never_again and choice != "cancel":
+            self._stop_warning_unsaved_mask()
+        if choice == "export":
+            return self.export_mask()
+        return choice == "discard"
+
+    def export_mask_as(self) -> bool:
         entry = self.entry
         if entry.image is None or entry.path is None:
             QMessageBox.warning(self, "maskfits", "No image loaded to export a mask for.")
-            return
+            return False
         default_name = f"mask_{self._mask_stem(entry.path)}.fits"
         out_path, _filter = QFileDialog.getSaveFileName(
             self, "Save Mask As", os.path.join(self._export_dir(entry), default_name),
             "FITS files (*.fits *.fit *.fts);;All files (*.*)",
         )
         if not out_path:
-            return
-        self._build_mask_hdu(entry).writeto(out_path, overwrite=True)
-        self._set_status(f"exported mask to {out_path}", success=True)
+            return False
+        return self._write_mask(entry, out_path)
 
     def export_region(self) -> None:
         """File -> Save as DS9 Region... - opens the options window (color,
@@ -2363,6 +2473,7 @@ class MaskFitsApp(QMainWindow):
             return
         finally:
             self.unsetCursor()
+        self._mark_mask_saved(entry)  # the regions hold the whole mask too
         self._set_status(f"exported {count} region{'s' if count != 1 else ''} to {path}", success=True)
         if self._region_window is not None:
             self._region_window.accept()
@@ -3162,20 +3273,45 @@ def run_gui(paths: list[str], zoom: Optional[float] = None, mode: Optional[str] 
 
 
 SIGINT_WAKEUP_MS = 200
+SIGINT_UNSAVED_MESSAGE = ("maskfits: the mask has unsaved changes - choose Export Mask or Discard in "
+                          "the window (Ctrl+C again quits without saving)")
+SIGINT_CANCELED_MESSAGE = "maskfits: shutdown canceled"
+SIGINT_UNSAVED_QUIT_MESSAGE = "maskfits: quit without saving (Ctrl+C)"
 
 
 def _exec_with_sigint_handling(app: QApplication) -> int:
     """Runs the Qt event loop so that Ctrl+C in the launching console shuts
     the app down with a message instead of being ignored. Python only runs
     signal handlers when it gets control back from Qt's C++ event loop, so a
-    no-op timer hands control back every SIGINT_WAKEUP_MS. A second Ctrl+C
-    during shutdown kills the process the default way. The previous handler
-    is restored afterwards."""
+    no-op timer hands control back every SIGINT_WAKEUP_MS.
+
+    Ctrl+C closes the windows the normal way, so an unsaved mask gets the
+    same Export / Discard / Cancel prompt as Quit (the console says to look
+    at the window). Cancel keeps the app running. A second Ctrl+C while
+    that prompt (or anything else) is still in the way quits at once,
+    without saving. The previous handler is restored afterwards."""
+
+    def on_second_sigint(_signum, _frame) -> None:
+        print(f"\n{SIGINT_UNSAVED_QUIT_MESSAGE}", file=sys.stderr, flush=True)
+        os._exit(SIGINT_EXIT_CODE)
 
     def on_sigint(_signum, _frame) -> None:
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-        print_sigint_message()
+        signal.signal(signal.SIGINT, on_second_sigint)
+        windows = [w for w in app.topLevelWidgets() if isinstance(w, MaskFitsApp) and w.isVisible()]
+        unsaved = any(w.settings.warn_unsaved_mask and w.has_unsaved_mask() for w in windows)
+        if unsaved:
+            print(f"\n{SIGINT_UNSAVED_MESSAGE}", file=sys.stderr, flush=True)
+        else:
+            print_sigint_message()
+        for w in windows:
+            w.close_canceled = False
         app.closeAllWindows()
+        if any(w.close_canceled for w in windows):
+            print(SIGINT_CANCELED_MESSAGE, file=sys.stderr, flush=True)
+            signal.signal(signal.SIGINT, on_sigint)
+            return
+        if unsaved:
+            print(SIGINT_MESSAGE, file=sys.stderr, flush=True)
         app.exit(SIGINT_EXIT_CODE)
 
     previous = signal.signal(signal.SIGINT, on_sigint)
