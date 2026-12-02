@@ -1,12 +1,38 @@
 """Command-line interface for maskfits."""
 
 import argparse
+import os
+import signal
 import sys
 
-from astropy.io import fits
+SIGINT_EXIT_CODE = 130  # 128 + SIGINT, the shell's own convention
+SIGINT_MESSAGE = "maskfits: shutdown by keyboard input (Ctrl+C)"
+
+# astropy (and everything heavy) is imported inside the functions that use
+# it, so a Ctrl+C right after launch already meets the quiet handlers below
+# instead of a traceback through an import.
+
+
+def print_sigint_message() -> None:
+    print(f"\n{SIGINT_MESSAGE}", file=sys.stderr, flush=True)
+
+
+def _exit_on_sigint(_signum, _frame) -> None:
+    """Ctrl+C while the window is still starting (imports, loading the
+    files): one line, then out. Nothing can need saving yet, and raising
+    KeyboardInterrupt here would print a traceback through whatever import
+    or load was running - sometimes as a misleading ImportError, since an
+    interrupted import fails its importer. Once the event loop runs, gui's
+    own handler takes over and shuts the window down properly."""
+    try:
+        print_sigint_message()
+    finally:
+        os._exit(SIGINT_EXIT_CODE)
 
 
 def cmd_show(args: argparse.Namespace) -> int:
+    from astropy.io import fits
+
     with fits.open(args.file) as hdul:
         hdul.info()
         if args.header is not None:
@@ -15,12 +41,16 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 
 def cmd_header(args: argparse.Namespace) -> int:
+    from astropy.io import fits
+
     with fits.open(args.file) as hdul:
         print(repr(hdul[args.extension].header))
     return 0
 
 
 def cmd_get(args: argparse.Namespace) -> int:
+    from astropy.io import fits
+
     with fits.open(args.file) as hdul:
         header = hdul[args.extension].header
         if args.keyword not in header:
@@ -31,6 +61,8 @@ def cmd_get(args: argparse.Namespace) -> int:
 
 
 def cmd_set(args: argparse.Namespace) -> int:
+    from astropy.io import fits
+
     with fits.open(args.file, mode="update") as hdul:
         hdul[args.extension].header[args.keyword] = args.value
     return 0
@@ -143,7 +175,13 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] in SUBCOMMANDS:
         parser = build_parser()
         args = parser.parse_args(argv)
-        return args.func(args)
+        try:
+            return args.func(args)
+        except KeyboardInterrupt:
+            # An exception, not _exit_on_sigint: `set` may be mid-write, and
+            # unwinding lets astropy close the file properly.
+            print_sigint_message()
+            return SIGINT_EXIT_CODE
 
     if argv and argv[0] in {"-h", "--help"}:
         print("usage: maskfits [-z ZOOM] [-m {s,e}] [-x N] [--vmin V] [--vmax V] [--scale {lin,log,asinh}]")
@@ -165,6 +203,14 @@ def main(argv: list[str] | None = None) -> int:
 
     gui_args = build_gui_parser().parse_args(argv)
 
+    previous = signal.signal(signal.SIGINT, _exit_on_sigint)
+    try:
+        return _start_gui(gui_args)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def _start_gui(gui_args: argparse.Namespace) -> int:
     from maskfits.gui import run_gui
 
     return run_gui(

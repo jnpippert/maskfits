@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 
 from maskfits.automask_window import AutoMaskWindow
 from maskfits.binning import bin_func, bin_mask, unbin_mask
+from maskfits.cli import SIGINT_EXIT_CODE, SIGINT_MESSAGE, print_sigint_message  # noqa: F401 - re-exported
 from maskfits.colormaps import (
     COLORMAP_LUTS,
     COLORMAP_NAMES,
@@ -3160,9 +3161,7 @@ def run_gui(paths: list[str], zoom: Optional[float] = None, mode: Optional[str] 
     return _exec_with_sigint_handling(app)
 
 
-SIGINT_EXIT_CODE = 130  # 128 + SIGINT, the shell's own convention
 SIGINT_WAKEUP_MS = 200
-SIGINT_MESSAGE = "maskfits: shutdown by keyboard input (Ctrl+C)"
 
 
 def _exec_with_sigint_handling(app: QApplication) -> int:
@@ -3175,7 +3174,7 @@ def _exec_with_sigint_handling(app: QApplication) -> int:
 
     def on_sigint(_signum, _frame) -> None:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
-        print(f"\n{SIGINT_MESSAGE}", file=sys.stderr, flush=True)
+        print_sigint_message()
         app.closeAllWindows()
         app.exit(SIGINT_EXIT_CODE)
 
