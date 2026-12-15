@@ -112,6 +112,9 @@ from maskfits.widgets import (
 MAG_SIZE = 31
 MAG_BLOCK = 6
 PAN_W = PAN_H = MAG_SIZE * MAG_BLOCK
+# Upper limit for the satellite line thickness (and the ellipse radius
+# before any image is loaded - with one, the radius limit is half the
+# image's longer side, see MaskFitsApp._max_radius).
 MAX_SHAPE_SIZE = 500
 # Shape tool starting values - also what Reset Shape returns to (sizes in
 # full-resolution pixels).
@@ -1285,7 +1288,8 @@ class MaskFitsApp(QMainWindow):
             except ValueError:
                 entry.setText(self._fmt_slider_value(slider.value()))
                 return
-            v = max(lo, min(v, hi))
+            # setValue clamps to the slider's current range - not lo/hi as
+            # captured here, since the radius range follows the image.
             slider.setValue(v)
             entry.setText(self._fmt_slider_value(slider.value()))
             if on_change is not None:
@@ -1331,7 +1335,7 @@ class MaskFitsApp(QMainWindow):
 
         if self.tool == "ellipse":
             self._radius_slider = self._build_slider_row(
-                self.tool_options_layout, "Radius", self.radius, RADIUS_MIN, MAX_SHAPE_SIZE,
+                self.tool_options_layout, "Radius", self.radius, RADIUS_MIN, self._max_radius(),
                 suffix=" px", on_change=self._on_radius_changed)
             self._ellipticity_slider = self._build_slider_row(
                 self.tool_options_layout, "Ellipticity", self.ellipticity, 0, 90,
@@ -1361,7 +1365,7 @@ class MaskFitsApp(QMainWindow):
         same area of sky as a freshly started one."""
         factor = self.entry.bin_factor if self.entry.is_binned else 1
         if self.tool == "ellipse":
-            self.radius = max(min(DEFAULT_RADIUS / factor, MAX_SHAPE_SIZE), RADIUS_MIN)
+            self.radius = max(min(DEFAULT_RADIUS / factor, self._max_radius()), RADIUS_MIN)
             self.ellipticity = DEFAULT_ELLIPTICITY
             self.angle = DEFAULT_ANGLE
         elif self.tool == "line":
@@ -1466,6 +1470,7 @@ class MaskFitsApp(QMainWindow):
 
         if apply_defaults:
             self._apply_session_defaults(entry)
+        self._sync_radius_range()
 
         self.filename_label.setText(os.path.basename(entry.path) if entry.path else "noname")
         self._update_extension_picker()
@@ -2184,11 +2189,36 @@ class MaskFitsApp(QMainWindow):
         self.view_cy *= k
         if self.image is not None:
             self.fit_zoom = self._compute_fit_zoom()
-        self.radius = max(min(self.radius * k, MAX_SHAPE_SIZE), RADIUS_MIN)
+        self.radius = self.radius * k
         self.thickness = max(min(int(round(self.thickness * k)), MAX_SHAPE_SIZE), 1)
+        self._sync_radius_range()
         self._sync_tool_option_widgets()
         self._update_zoom_label()
         self.render()
+
+    def _max_radius(self) -> float:
+        """Largest ellipse radius for the current image: half its longer
+        side in displayed (binned) pixels, so a single ellipse can just
+        cover the whole image (a 200x200 image allows up to 100 px)."""
+        if self.image is None:
+            return float(MAX_SHAPE_SIZE)
+        return float(max(RADIUS_MIN, max(self.image.data.shape) / 2))
+
+    def _sync_radius_range(self) -> None:
+        """Re-fits the radius to the current image's limit (after an image
+        switch or a bin change) - clamps self.radius and updates the Radius
+        slider's range and value in place."""
+        hi = self._max_radius()
+        self.radius = max(RADIUS_MIN, min(self.radius, hi))
+        slider = self._radius_slider
+        if slider is None:
+            return
+        # Widen first so neither the old nor the new value gets clamped
+        # silently (set_range doesn't emit, which would leave the entry box
+        # stale), move the value with a normal setValue, then narrow.
+        slider.set_range(RADIUS_MIN, max(hi, slider.value()))
+        slider.setValue(self.radius)
+        slider.set_range(RADIUS_MIN, hi)
 
     def _sync_tool_option_widgets(self) -> None:
         """Refreshes the tool-option sliders/entries after a programmatic
@@ -2258,7 +2288,7 @@ class MaskFitsApp(QMainWindow):
     def _adjust_shape_size(self, direction: int) -> None:
         step = max(1, round(5 / self.zoom_mult * self._hold_factor(f"size{direction}")))
         if self.tool == "ellipse":
-            self.radius = max(RADIUS_MIN, min(self.radius + direction * step, MAX_SHAPE_SIZE))
+            self.radius = max(RADIUS_MIN, min(self.radius + direction * step, self._max_radius()))
         elif self.tool == "line":
             self.thickness = max(1, min(self.thickness + direction * step, MAX_SHAPE_SIZE))
         else:
