@@ -51,3 +51,23 @@ def test_isopy_tint_colors_absent_from_its_own_palette():
 def test_isopy_color_names_and_rgb_table_match():
     assert set(ISOPY_COLOR_NAMES) == set(_ISOPY_COLOR_RGB.keys())
     assert len(ISOPY_COLOR_NAMES) == 8
+
+
+def test_coolwarm_registered_and_diverging():
+    assert "Coolwarm" in COLORMAP_NAMES
+    lut = COLORMAP_LUTS["Coolwarm"]
+    assert lut.shape == (256, 3)
+    assert lut.dtype == np.uint8
+    lo, mid, hi = (lut[0].astype(int), lut[128].astype(int), lut[-1].astype(int))
+    assert lo[2] > lo[0]  # blue end
+    assert hi[0] > hi[2]  # red end
+    assert max(mid) - min(mid) < 12  # near-neutral gray in the middle
+
+
+def test_coolwarm_matches_matplotlib_when_available():
+    import pytest
+
+    mpl = pytest.importorskip("matplotlib")
+    ref = (mpl.colormaps["coolwarm"](np.linspace(0.0, 1.0, 256))[:, :3] * 255).astype(int)
+    diff = np.abs(COLORMAP_LUTS["Coolwarm"].astype(int) - ref)
+    assert diff.max() <= 1

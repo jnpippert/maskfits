@@ -115,6 +115,7 @@ COLORMAP_CLI_CHOICES = {
     "gray": "Grayscale",
     "viridis": "Viridis",
     "inferno": "Inferno",
+    "coolwarm": "Coolwarm",
     "midas": "Midas Rainbow",
     "isopy": "IsoPy",
 }
